@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   ShieldCheck,
   AlertTriangle,
@@ -29,6 +29,52 @@ import {
   Lightbulb,
   ArrowRight,
 } from 'lucide-react';
+
+type Requirement = {
+  id: string;
+  category: (typeof REQUIREMENT_CATEGORIES)[number];
+  summary: string;
+  status: 'CONFIRMED' | 'UNCLEAR' | 'MISSING';
+  quote: string | null;
+  reason: string;
+};
+
+type VagueFlag = {
+  id: string;
+  term: string;
+  risk: string;
+  decision: string;
+};
+
+type ChecklistItem = {
+  id: string;
+  text: string;
+  quote: string | null;
+  category: string;
+  checked: boolean;
+};
+
+type ClientQuestion = {
+  id: string;
+  priority: 'P1' | 'P2' | 'P3';
+  category: string;
+  text: string;
+  included: boolean;
+};
+
+type CommunityEntry = {
+  id: string;
+  type: 'question' | 'request';
+  text: string;
+  clarityRate: number;
+  insight: string;
+  category: string;
+  userRole: string;
+  timestamp: number;
+};
+
+type Analysis = ReturnType<typeof buildStructuredOutput>;
+type Brief = Analysis['brief'];
 
 // ============================================================================
 // 1. SAMPLE CLIENT INQUIRY PRESETS & INITIAL COMMUNITY LIBRARY
@@ -65,7 +111,7 @@ const SAMPLE_PRESETS = [
   },
 ];
 
-const INITIAL_COMMUNITY_ENTRIES = [
+const INITIAL_COMMUNITY_ENTRIES: CommunityEntry[] = [
   {
     id: 'comm-1',
     type: 'question',
@@ -185,7 +231,7 @@ const REQUIREMENT_CATEGORIES = [
   'Dates / Timeline',
   'Responsibilities',
   'Definition of Done',
-];
+] as const;
 
 const COMMUNITY_CATEGORIES = [
   'All',
@@ -253,7 +299,7 @@ const SPECIFICITY_PATTERNS = [
  * Computes a deterministic Clarity Rate (0-100%) and a 1-line human tip
  * for any clarifying question typed or generated.
  */
-function evaluateQuestionClarity(questionText) {
+function evaluateQuestionClarity(questionText: string) {
   const trimmed = (questionText || '').trim();
   if (!trimmed) {
     return {
@@ -337,7 +383,7 @@ function evaluateQuestionClarity(questionText) {
   return { score, tip, tone };
 }
 
-function getClarityBadgeStyles(score) {
+function getClarityBadgeStyles(score: number) {
   if (score >= 80) {
     return {
       badge: 'bg-emerald-50 text-emerald-800 border-emerald-200',
@@ -461,7 +507,7 @@ const VAGUE_LEXICON = [
   },
 ];
 
-function findExactQuote(rawText, candidate) {
+function findExactQuote(rawText: string, candidate: string | null) {
   if (!rawText || !candidate || typeof candidate !== 'string') return null;
   const trimmed = candidate.trim().replace(/^["'“”]+|["'“”]+$/g, '');
   if (trimmed.length < 2) return null;
@@ -476,8 +522,8 @@ function findExactQuote(rawText, candidate) {
   return null;
 }
 
-function scanVagueTerms(rawText) {
-  const flags = [];
+function scanVagueTerms(rawText: string) {
+  const flags: VagueFlag[] = [];
   const seen = new Set();
   VAGUE_LEXICON.forEach((item) => {
     const matches = rawText.match(item.pattern);
@@ -497,7 +543,7 @@ function scanVagueTerms(rawText) {
   return flags;
 }
 
-function inferCategoryFromText(text) {
+function inferCategoryFromText(text: string) {
   const lower = (text || '').toLowerCase();
   if (/\b(chatbot|ai|llm|bot|automation|agent|gpt|gemini)\b/.test(lower))
     return 'AI / Automation';
@@ -514,13 +560,19 @@ function inferCategoryFromText(text) {
 // 4. OFFLINE RULE-BASED PARSER (100% RELIABLE FALLBACK)
 // ============================================================================
 
-function runOfflineRuleParser(rawText) {
+function runOfflineRuleParser(rawText: string) {
   const text = rawText.trim();
-  const requirements = [];
+  const requirements: Requirement[] = [];
   const vagueFlags = scanVagueTerms(text);
   let blockedGuesses = 0;
 
-  const pushVerified = ({ category, summary, status, quote, reason }) => {
+  const pushVerified = ({
+    category,
+    summary,
+    status,
+    quote,
+    reason,
+  }: Omit<Requirement, 'id'>) => {
     if (status === 'MISSING') {
       requirements.push({
         id: `req-${requirements.length + 1}`,
@@ -623,8 +675,8 @@ function runOfflineRuleParser(rawText) {
     }
   });
 
-  if (/\b(etc\.?|and more)\b/i.test(text)) {
-    const catchAll = text.match(/\b(etc\.?|and more)\b/i);
+  const catchAll = text.match(/\b(etc\.?|and more)\b/i);
+  if (catchAll) {
     pushVerified({
       category: 'Features',
       summary: 'Additional unlisted features implied by open-ended wording',
@@ -790,7 +842,7 @@ function runOfflineRuleParser(rawText) {
 // 5. GEMINI API EXTRACTION + PROGRAMMATIC SUBSTRING VERIFICATION GUARDRAIL
 // ============================================================================
 
-async function runGeminiExtraction(rawText) {
+async function runGeminiExtraction(rawText: string) {
   const apiKey = '';
   const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
 
@@ -866,7 +918,7 @@ STRICT RULES (ASSUMPTION-FIREWALL):
   };
 
   const delays = [1000, 2000, 4000];
-  let lastError = null;
+  let lastError: unknown = null;
 
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
@@ -880,10 +932,15 @@ STRICT RULES (ASSUMPTION-FIREWALL):
       const jsonText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!jsonText) throw new Error('Empty response payload');
 
-      const parsed = JSON.parse(jsonText);
+      const parsed: {
+        requirements?: Omit<Requirement, 'id'>[];
+        vagueFlags?: Omit<VagueFlag, 'id'>[];
+        questions?: Omit<ClientQuestion, 'id' | 'included'>[];
+      } = JSON.parse(jsonText);
 
       let blockedGuesses = 0;
-      const verifiedReqs = (parsed.requirements || []).map((item, idx) => {
+      const requirements = parsed.requirements || [];
+      const verifiedReqs = requirements.map<Requirement>((item, idx) => {
         if (item.status === 'MISSING') {
           return {
             id: `req-${idx + 1}`,
@@ -963,13 +1020,13 @@ STRICT RULES (ASSUMPTION-FIREWALL):
 }
 
 function buildStructuredOutput(
-  requirements,
-  vagueFlags,
-  blockedGuesses,
-  engineLabel,
-  customQuestions = null
+  requirements: Requirement[],
+  vagueFlags: VagueFlag[],
+  blockedGuesses: number,
+  engineLabel: string,
+  customQuestions: ClientQuestion[] | null = null
 ) {
-  const confirmedFor = (cat) => {
+  const confirmedFor = (cat: Requirement['category']) => {
     const items = requirements.filter(
       (r) => r.category === cat && r.status === 'CONFIRMED'
     );
@@ -992,7 +1049,7 @@ function buildStructuredOutput(
     definitionOfDone: confirmedFor('Definition of Done'),
   };
 
-  const checklist = requirements
+  const checklist: ChecklistItem[] = requirements
     .filter((r) => r.status === 'CONFIRMED')
     .map((r, idx) => ({
       id: `chk-${idx + 1}`,
@@ -1005,7 +1062,7 @@ function buildStructuredOutput(
   let questions = customQuestions;
   if (!questions || questions.length === 0) {
     questions = [];
-    const hasConfirmed = (cat) =>
+    const hasConfirmed = (cat: Requirement['category']) =>
       requirements.some((r) => r.category === cat && r.status === 'CONFIRMED');
 
     if (!hasConfirmed('Deliverables')) {
@@ -1083,7 +1140,7 @@ function buildStructuredOutput(
 // 6. SCOPE CLARITY SCORE CALCULATOR (5 CORE PILLARS)
 // ============================================================================
 
-function computeClarityMetrics(requirements) {
+function computeClarityMetrics(requirements: Requirement[]) {
   let score = 0;
   let missingCount = 0;
   const pillarStatuses = CORE_PILLARS.map((pillar) => {
@@ -1128,14 +1185,29 @@ function computeClarityMetrics(requirements) {
 // 7. HIGHLIGHTED SOURCE TEXT RENDERER (LEFT PANEL)
 // ============================================================================
 
+type SourceHighlight = {
+  type: 'CONFIRMED' | 'UNCLEAR';
+  quote: string;
+};
+
+type SourceSpan = SourceHighlight & { start: number; end: number };
+type SourceSegment = { key: string; text: string } &
+  ({ type: 'PLAIN' } | SourceHighlight);
+
 function SourceAnchorText({
   rawText,
   requirements,
   vagueFlags,
   activeQuote,
   onSelectQuote,
+}: {
+  rawText: string;
+  requirements: Requirement[];
+  vagueFlags: VagueFlag[];
+  activeQuote: string | null;
+  onSelectQuote: (quote: string) => void;
 }) {
-  const activeSpanRef = useRef(null);
+  const activeSpanRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (activeQuote && activeSpanRef.current) {
@@ -1148,7 +1220,7 @@ function SourceAnchorText({
 
   const segments = useMemo(() => {
     if (!rawText) return [];
-    const spans = [];
+    const spans: SourceSpan[] = [];
 
     requirements.forEach((req) => {
       if (
@@ -1190,7 +1262,7 @@ function SourceAnchorText({
       }
     }
 
-    const result = [];
+    const result: SourceSegment[] = [];
     let pos = 0;
     nonOverlapping.forEach((s, idx) => {
       if (s.start > pos) {
@@ -1256,7 +1328,7 @@ function SourceAnchorText({
 // 8. ACCESSIBLE STATUS BADGE
 // ============================================================================
 
-function StatusBadge({ status }) {
+function StatusBadge({ status }: { status: Requirement['status'] }) {
   if (status === 'CONFIRMED') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tracking-wide text-emerald-800 border border-emerald-200">
@@ -1294,16 +1366,17 @@ export default function App() {
   const [viewMode, setViewMode] = useState('input'); // 'input' | 'workspace'
   const [activeTab, setActiveTab] = useState('breakdown'); // 'breakdown' | 'vague' | 'brief' | 'questions'
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [analysis, setAnalysis] = useState(null);
-  const [activeQuote, setActiveQuote] = useState(null);
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [activeQuote, setActiveQuote] = useState<string | null>(null);
 
   // Editable Brief, Checklist & Questions
-  const [brief, setBrief] = useState(null);
-  const [checklist, setChecklist] = useState([]);
-  const [questions, setQuestions] = useState([]);
+  const [brief, setBrief] = useState<Brief | null>(null);
+  const [checklist, setChecklist] = useState<ChecklistItem[]>([]);
+  const [questions, setQuestions] = useState<ClientQuestion[]>([]);
   const [newChecklistItem, setNewChecklistItem] = useState('');
   const [newQuestionText, setNewQuestionText] = useState('');
-  const [newQuestionPriority, setNewQuestionPriority] = useState('P2');
+  const [newQuestionPriority, setNewQuestionPriority] =
+    useState<ClientQuestion['priority']>('P2');
   const [messageTone, setMessageTone] = useState('chat'); // 'chat' | 'email'
 
   // Community / Previous Users' Questions & Clarity Rates State
@@ -1316,7 +1389,7 @@ export default function App() {
   const [communitySort, setCommunitySort] = useState('highest'); // 'highest' | 'lowest' | 'recent'
 
   // Toast Feedback
-  const [toast, setToast] = useState(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   // Load saved workspace & community entries from localStorage
   useEffect(() => {
@@ -1376,7 +1449,7 @@ export default function App() {
     }
   }, [communityEntries]);
 
-  const showToast = (msg) => {
+  const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 2800);
   };
@@ -1399,7 +1472,7 @@ export default function App() {
   }, [questions]);
 
   // Run Review (Gemini API primary + seamless Offline Rule-Based Parser fallback)
-  const handleReviewRequest = async (overrideText = null) => {
+  const handleReviewRequest = async (overrideText: string | null = null) => {
     const textToAnalyze = (
       overrideText !== null ? overrideText : rawText
     ).trim();
@@ -1623,7 +1696,7 @@ ${checklistLines}
   };
 
   // Use a question from the Previous Users' library
-  const handleUseCommunityQuestion = async (entry) => {
+  const handleUseCommunityQuestion = async (entry: CommunityEntry) => {
     if (analysis) {
       setQuestions((prev) => [
         ...prev,
@@ -1928,7 +2001,7 @@ ${checklistLines}
                       {analysis?.engineLabel}
                     </strong>
                   </span>
-                  {analysis?.blockedGuesses > 0 && (
+                  {analysis && analysis.blockedGuesses > 0 && (
                     <span className="inline-flex items-center gap-1 bg-emerald-50 border border-emerald-200 text-emerald-800 px-2.5 py-1 rounded-full font-medium">
                       <ShieldAlert className="w-3.5 h-3.5" />
                       {analysis.blockedGuesses} unquoted guess
@@ -2172,7 +2245,7 @@ ${checklistLines}
                     {/* TAB 2: VAGUE WORDS & OPEN DECISIONS */}
                     {activeTab === 'vague' && (
                       <div className="p-5">
-                        {analysis?.vagueFlags?.length > 0 ? (
+                        {analysis?.vagueFlags?.length ? (
                           <div className="space-y-3">
                             <p className="text-xs text-slate-500 mb-2">
                               These words sound harmless in a chat message, but
@@ -2253,7 +2326,7 @@ ${checklistLines}
                         </div>
 
                         <div className="space-y-3.5">
-                          {[
+                          {([
                             { key: 'projectGoal', label: 'Project Goal' },
                             {
                               key: 'confirmedDeliverables',
@@ -2275,7 +2348,7 @@ ${checklistLines}
                               key: 'definitionOfDone',
                               label: 'Definition of Done',
                             },
-                          ].map((field) => {
+                          ] as const).map((field) => {
                             const isTbc =
                               brief[field.key]?.trim().toLowerCase() ===
                               'to be confirmed';
@@ -2294,12 +2367,14 @@ ${checklistLines}
                                 <textarea
                                   rows={2}
                                   value={brief[field.key]}
-                                  onChange={(e) =>
-                                    setBrief((prev) => ({
-                                      ...prev,
-                                      [field.key]: e.target.value,
-                                    }))
-                                  }
+                                  onChange={(event) => {
+                                    const { value } = event.target;
+                                    setBrief((prev) =>
+                                      prev
+                                        ? { ...prev, [field.key]: value }
+                                        : prev
+                                    );
+                                  }}
                                   className={`w-full rounded-xl border p-3 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-slate-900/15 transition-all resize-y ${
                                     isTbc
                                       ? 'bg-amber-50/30 border-amber-200 text-amber-950 font-medium'
@@ -2586,9 +2661,16 @@ ${checklistLines}
                           <div className="flex flex-col sm:flex-row gap-2">
                             <select
                               value={newQuestionPriority}
-                              onChange={(e) =>
-                                setNewQuestionPriority(e.target.value)
-                              }
+                              onChange={(event) => {
+                                const { value } = event.target;
+                                if (
+                                  value === 'P1' ||
+                                  value === 'P2' ||
+                                  value === 'P3'
+                                ) {
+                                  setNewQuestionPriority(value);
+                                }
+                              }}
                               className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 bg-white focus:outline-none"
                             >
                               <option value="P1">P1 · Blocker</option>
